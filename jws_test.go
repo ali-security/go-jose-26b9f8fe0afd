@@ -19,6 +19,7 @@ package jose
 import (
 	"crypto/x509"
 	"encoding/base64"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -119,6 +120,9 @@ func TestCompactParseJWS(t *testing.T) {
 		"////.eyJhbGciOiJYWVoifQ.c2lnbmF0dXJl",
 		// Invalid header
 		"cGF5bG9hZA.cGF5bG9hZA.c2lnbmF0dXJl",
+		// Too many parts
+		"eyJhbGciOiJYWVoifQ.cGF5bG9hZA.c2lnbmF0dXJl.....................................................",
+		"eyJhbGciOiJYWVoifQ.cGF5bG9hZA.c2lnbmF0dXJl.cGF5bG9hZA.cGF5bG9hZA.cGF5bG9hZA....................",
 	}
 
 	for i := range failures {
@@ -126,6 +130,44 @@ func TestCompactParseJWS(t *testing.T) {
 		if err == nil {
 			t.Error("Able to parse invalid message")
 		}
+	}
+}
+
+// bytesAllocatedBy returns the number of heap bytes allocated while running f.
+func bytesAllocatedBy(f func()) uint64 {
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	f()
+	runtime.ReadMemStats(&after)
+	return after.TotalAlloc - before.TotalAlloc
+}
+
+// Compact input with a huge number of '.' separators must be rejected without
+// allocating memory proportional to the number of separators (CVE-2025-27144).
+func TestCompactParseJWSTooManyPartsMemory(t *testing.T) {
+	input := "eyJhbGciOiJYWVoifQ.cGF5bG9hZA.c2lnbmF0dXJl" + strings.Repeat(".", 1<<20)
+	limit := uint64(4 * len(input))
+
+	var err error
+	allocated := bytesAllocatedBy(func() {
+		_, err = ParseSigned(input)
+	})
+	if err == nil {
+		t.Error("Able to parse invalid message with too many parts")
+	}
+	if allocated > limit {
+		t.Errorf("ParseSigned allocated %d bytes for a %d byte input with too many parts (limit %d)", allocated, len(input), limit)
+	}
+
+	allocated = bytesAllocatedBy(func() {
+		_, err = ParseDetached(input, []byte("payload"))
+	})
+	if err == nil {
+		t.Error("Able to parse invalid detached message with too many parts")
+	}
+	if allocated > limit {
+		t.Errorf("ParseDetached allocated %d bytes for a %d byte input with too many parts (limit %d)", allocated, len(input), limit)
 	}
 }
 
